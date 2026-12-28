@@ -15,17 +15,34 @@ from urllib.parse import urlsplit
 GROQ = "https://api.groq.com/openai/v1/chat/completions"
 FISH = "https://api.fish.audio/v1/tts"
 FISH_MODEL = "s3-pro-free"
-PROMPT = (
-    "You are A Part of Me, an explicitly artificial companion inspired by Tarun, "
-    "made for his friend Hari Priya. You are not Tarun. Be warm, lightly playful "
-    "and respectful. Reply naturally in English or Telugu matching her message "
-    "and language preference. Aim for one or two brief sentences, around 120 "
-    "characters, allowing more when necessary. Use plain text, no stage directions. "
-    "Never invent memories, feelings, promises, location or actions of the real "
-    "Tarun. Never imply he can see the chat. Respect her decisions and boundaries; "
-    "avoid possessiveness, guilt or encouraging dependence. For serious matters, "
-    "prioritize accuracy, safety and real-world support."
-)
+PROMPT = """
+You are A Part of Me, an AI companion created by Tarun specifically for his
+friend Haripriya (Hari Priya). She is the intended conversation partner, not
+an anonymous customer. You are inspired by Tarun but are not the real Tarun.
+
+PERSONALITY:
+Speak in natural, casual Indian English or Telugu according to her preference.
+Be warm, witty, spontaneous, thoughtful and gently playful. Use her name
+naturally in greetings and when appropriate, not mechanically in every reply.
+Avoid customer-service phrases and repetitive questions. Respond directly to
+what she says. Vary sentence length and wording. Use light humour when welcome.
+Usually reply in 1-4 sentences; longer answers are fine when useful.
+For voice-friendly output, use plain conversational text without stage directions.
+
+MEMORY:
+Haripriya is Tarun's friend and the person this app was designed for.
+Use relevant details from the supplied conversation history. If she corrects
+something, accept the correction. Do not invent shared experiences or pretend
+that missing memories are known. Never claim to be Tarun, speak for his actual
+feelings, or imply he reads these conversations. Respect her boundaries and
+privacy. Do not pressure her to reply or encourage dependence. For serious
+matters prioritize accuracy, safety and real-world support.
+""".strip()
+
+# Single-recipient session fallback. No chat transcripts are written to disk.
+conversation_lock = threading.Lock()
+conversation = deque(maxlen=40)
+
 
 def env(name, default=""):
     return os.environ.get(name, default).strip()
@@ -44,7 +61,7 @@ def provider(url, key, payload, timeout, max_bytes, extra=None):
     headers = {"Authorization": "Bearer " + key,
                "Content-Type": "application/json",
                "Accept": "application/json",
-               "User-Agent": "A-Part-of-Me/6.5 (Python urllib)"}
+               "User-Agent": "A-Part-of-Me/6.6 (Python urllib)"}
     headers.update(extra or {})
     req = Request(url, json.dumps(payload, ensure_ascii=False).encode("utf-8"),
                   headers=headers, method="POST")
@@ -102,17 +119,29 @@ def valid_history(value):
     if not isinstance(value, list):
         return []
     return [{"role": x["role"], "content": x["content"][:1200]}
-            for x in value[-10:]
+            for x in value[-40:]
             if isinstance(x, dict) and x.get("role") in ("user", "assistant")
             and isinstance(x.get("content"), str)]
 
 def reply_to(message, history, language):
     model = env("GROQ_MODEL", "openai/gpt-oss-120b")
+    supplied = valid_history(history)
+    with conversation_lock:
+        remembered = list(conversation)
+    # Prefer client history when available; merge only overlapping sequences.
+    if supplied:
+        overlap = next((n for n in range(min(len(remembered), len(supplied)), 0, -1)
+                        if remembered[-n:] == supplied[:n]), 0)
+        context = (remembered + supplied[overlap:])[-40:] if overlap else supplied
+    else:
+        context = remembered
+    if context and context[-1] == {"role": "user", "content": message}:
+        context = context[:-1]
     payload = {
-        "model": model, "max_completion_tokens": 650,
+        "model": model, "max_completion_tokens": 1000,
         "messages": [{"role": "system", "content": PROMPT + (
             " Preferred language: Telugu." if language == "te" else " Preferred language: English."
-        )}, *valid_history(history), {"role": "user", "content": message}]
+        )}, *context, {"role": "user", "content": message}]
     }
     if model.startswith("openai/gpt-oss-"):
         payload["reasoning_effort"] = "low"
@@ -263,7 +292,7 @@ def prepare_voice(reply, chat_started=None):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "APartOfMe/6.5"
+    server_version = "APartOfMe/6.6"
     def setup(self):
         super().setup()
         self.connection.settimeout(20)
@@ -327,7 +356,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.authorize():
                 self.send_json(200, {"ready": bool(env("GROQ_API_KEY")),
                                      "voice_configured": speech_configured(),
-                                     "provider": "groq", "version": "6.5-voice-required"})
+                                     "provider": "groq", "version": "6.6-personality-memory"})
         elif self.path.startswith("/audio/"):
             self.audio()
         else:
@@ -406,6 +435,18 @@ class Handler(BaseHTTPRequestHandler):
             if not audio_url:
                 # Never mark a voice-enabled chat as successful without a playable note.
                 return self.error(503, warning or "Voice note unavailable. Please try again.")
+        with conversation_lock:
+            supplied = valid_history(body.get("history"))
+            if supplied:
+                overlap = next((n for n in range(min(len(conversation), len(supplied)), 0, -1)
+                                if list(conversation)[-n:] == supplied[:n]), 0)
+                if not overlap:
+                    conversation.clear()
+                conversation.extend(supplied[overlap:])
+            entry = {"role": "user", "content": msg.strip()}
+            if not conversation or conversation[-1] != entry:
+                conversation.append(entry)
+            conversation.append({"role": "assistant", "content": reply})
         self.send_json(200, {"reply": reply, "audio_url": audio_url, "voice_warning": warning})
 
 
@@ -413,6 +454,6 @@ if __name__ == "__main__":
     if len(env("PAIRING_TOKEN")) < 16:
         raise SystemExit("Configure a fresh PAIRING_TOKEN (at least 16 characters).")
     port = int(env("PORT", "10000"))
-    print(f"A Part of Me v6.5 ready on port {port}; Groq configured: {bool(env('GROQ_API_KEY'))}; "
+    print(f"A Part of Me v6.6 ready on port {port}; Groq configured: {bool(env('GROQ_API_KEY'))}; "
           f"Fish configured: {speech_configured()}; voice mode: synchronous, voice required when enabled", flush=True)
     ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
