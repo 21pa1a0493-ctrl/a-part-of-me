@@ -1,0 +1,45 @@
+POCKET TARUN — TWO SERVERS, ONE RENDER SERVICE
+
+Keep your current Render service and both existing APK URLs.
+Copy all five code files into your existing backend directory:
+  server.py
+  server_family.py
+  companion_core.py
+  gateway.py
+  Dockerfile
+Keep your existing personality.txt. This package does not replace it.
+Do not copy any provider API keys into Python files or Git.
+
+Render environment variables:
+  HARI_GROQ_API_KEY    Hari Priya's authorized Groq key
+  GROQ_API_KEY         Family's authorized Groq key
+  GROQ_MODEL           Existing compatible Groq model
+  PAIRING_TOKEN        Existing Hari pairing token (must not change)
+  FAMILY_PAIRING_TOKEN Existing Family pairing token (must not change)
+  FISH_API_KEY         Existing Fish Audio key
+  FISH_VOICE_ID        Existing private voice identifier
+  PUBLIC_BASE_URL      Existing HTTPS address, if already configured
+Optional HARI_GROQ_MODEL overrides the Groq model for Hari only.
+If PUBLIC_BASE_URL is absent, Render's RENDER_EXTERNAL_URL is used.
+The old SERVER_ENTRY variable, if present, is ignored.
+If a Docker Command override is configured in Render, clear it or set it
+to: python -u gateway.py
+Use the existing Docker runtime and backend root directory.
+
+From your backend folder:
+  git add server.py server_family.py companion_core.py gateway.py Dockerfile
+  git commit -m "Run both Pocket Tarun servers behind one gateway"
+  git push origin main
+
+Render uses its PORT environment variable for the public gateway.
+The Hari worker uses local port 8001; Family uses local port 8002.
+The existing /chat, /family/chat, /health, /family/health and /audio/
+URLs are preserved. The gateway routes generated audio by token prefix.
+Look for "Pocket Tarun gateway ready", "Hari server ready" and
+"Family server ready" in Render logs. Test both APKs, including voice.
+No APK rebuild, no URL change, no new Render service.
+
+Both servers share container hosting resources and the Fish Audio
+allowance. Separate Groq keys do not guarantee independent provider quotas;
+actual quotas depend on the relevant authorized provider projects.
+The server's own request limits remain independent.
